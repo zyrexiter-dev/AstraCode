@@ -1,107 +1,91 @@
-
-name: Astra Code Android Build
-
+name: Android Build
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
+    branches: [ main ]
 
 jobs:
   build:
-    name: Test and Build APK
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate and Extract Astra Code
-        id: locate
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ -f settings.gradle.kts ] && [ -d app ]; then
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-          else
-            ZIP_FILE=$(find "$GITHUB_WORKSPACE" \
-              -maxdepth 1 -type f \
-              -iname '*.zip' -print -quit)
-
-            if [ -z "$ZIP_FILE" ]; then
-              echo "::error::Astra Code ZIP not found"
-              exit 1
-            fi
-
-            mkdir -p "$RUNNER_TEMP/astracode-source"
-
-            unzip -q "$ZIP_FILE" \
-              -d "$RUNNER_TEMP/astracode-source"
-
-            SETTINGS=$(find \
-              "$RUNNER_TEMP/astracode-source" \
-              -type f \
-              -name settings.gradle.kts \
-              -print -quit)
-
-            if [ -z "$SETTINGS" ]; then
-              echo "::error::Gradle settings not found"
-              exit 1
-            fi
-
-            PROJECT_DIR=$(dirname "$SETTINGS")
-          fi
-
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          echo "Project detected:"
-          echo "$PROJECT_DIR"
-
-          test -f "$PROJECT_DIR/settings.gradle.kts"
-          test -f "$PROJECT_DIR/build.gradle.kts"
-          test -f "$PROJECT_DIR/app/build.gradle.kts"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify Build Environment
+      - name: Locate (or extract) the Android project
         run: |
-          java -version
-          gradle --version
-          echo "Project: ${{ steps.locate.outputs.project_dir }}"
+          set -euo pipefail
+          if [ -f settings.gradle.kts ]; then
+            DIR="$PWD"
+          else
+            mapfile -t ZIPS < <(find . -maxdepth 2 -type f -iname '*.zip')
+            if [ "${#ZIPS[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly 1 ZIP in the repository, found ${#ZIPS[@]}: ${ZIPS[*]:-none}"
+              exit 1
+            fi
+            rm -rf "$RUNNER_TEMP/src" && mkdir -p "$RUNNER_TEMP/src"
+            unzip -q "${ZIPS[0]}" -d "$RUNNER_TEMP/src"
+            SETTINGS=$(find "$RUNNER_TEMP/src" -name settings.gradle.kts -print -quit)
+            if [ -z "$SETTINGS" ]; then
+              echo "::error::settings.gradle.kts not found inside ${ZIPS[0]}"
+              exit 1
+            fi
+            DIR=$(dirname "$SETTINGS")
+          fi
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Project root: $DIR"
 
-      - name: Run Unit Tests and Build APK
-        working-directory: ${{ steps.locate.outputs.project_dir }}
+      - name: Check Android SDK
         run: |
-          gradle \
-            :app:testDebugUnitTest \
-            :app:assembleDebug \
-            --stacktrace \
-            --no-daemon
+          test -d "$ANDROID_HOME" || { echo "::error::ANDROID_HOME missing"; exit 1; }
+          ls "$ANDROID_HOME/platforms"
 
-      - name: Upload Unit Test Report
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: AstraCode-Unit-Test-Report
-          path: ${{ steps.locate.outputs.project_dir }}/app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: ignore
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          gradle -p "$PROJECT_DIR" :app:testDebugUnitTest --stacktrace 2>&1 | tee "$RUNNER_TEMP/test.log"
 
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v5
+      - name: Build debug APK
+        run: |
+          set -o pipefail
+          gradle -p "$PROJECT_DIR" :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/assemble.log"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: AstraCode-Debug-APK
-          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
+          name: astra-code-debug
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Android lint
+        run: |
+          set -o pipefail
+          gradle -p "$PROJECT_DIR" :app:lintDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/lint.log"
+
+      - name: Show errors in the run summary
+        if: failure()
+        run: |
+          {
+            echo '## Build errors'
+            echo '```'
+            cat "$RUNNER_TEMP"/*.log 2>/dev/null | grep -E -A6 '^e: |^\* What went wrong|FAILED|Lint found' | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-code-logs
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ env.PROJECT_DIR }}/app/build/reports/
+          if-no-files-found: ignore
