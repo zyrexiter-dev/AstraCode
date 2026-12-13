@@ -1,5 +1,5 @@
 
-name: Astra Code - Android Build
+name: Astra Code Android Build
 
 on:
   workflow_dispatch:
@@ -12,42 +12,80 @@ permissions:
 
 jobs:
   build:
-    name: Test and Build APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+
+      - name: Locate and extract Astra Code
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -f "settings.gradle.kts" ] && [ -d "app" ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            ZIP_FILE=$(find "$GITHUB_WORKSPACE" \
+              -maxdepth 1 -type f \
+              -iname '*.zip' -print -quit)
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "::error::Astra Code ZIP archive not found."
+              exit 1
+            fi
+
+            mkdir -p "$RUNNER_TEMP/astracode-source"
+            unzip -q "$ZIP_FILE" \
+              -d "$RUNNER_TEMP/astracode-source"
+
+            SETTINGS=$(find \
+              "$RUNNER_TEMP/astracode-source" \
+              -type f -name settings.gradle.kts \
+              -print -quit)
+
+            if [ -z "$SETTINGS" ]; then
+              echo "::error::Gradle settings file not found."
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$SETTINGS")
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Detected project: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest
-
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
         with:
-          name: Astra-Code-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          gradle-version: '8.9'
 
-      - name: Upload Test Reports
+      - name: Test and Build APK
+        run: |
+          gradle -p "$PROJECT_DIR" \
+            :app:testDebugUnitTest \
+            :app:assembleDebug \
+            --no-daemon
+
+      - name: Upload unit test report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: Astra-Code-Test-Reports
-          path: app/build/reports/tests/testDebugUnitTest/
-          if-no-files-found: warn
-          retention-days: 14
+          name: astra-code-unit-test-report
+          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: AstraCode-Debug-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
