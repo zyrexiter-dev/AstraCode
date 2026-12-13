@@ -18,7 +18,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.3.1'
 
       - name: Locate (or extract) the Android project
         run: |
@@ -26,16 +26,16 @@ jobs:
           if [ -f settings.gradle.kts ]; then
             DIR="$PWD"
           else
-            mapfile -t ZIPS < <(find . -maxdepth 2 -type f -iname '*.zip')
-            if [ "${#ZIPS[@]}" -ne 1 ]; then
-              echo "::error::Expected exactly 1 ZIP in the repository, found ${#ZIPS[@]}: ${ZIPS[*]:-none}"
+            ZIP="AstraCode-Phase5-Fixed.zip"
+            if [ ! -f "$ZIP" ]; then
+              echo "::error::$ZIP not found in repository root. ZIPs present: $(ls *.zip 2>/dev/null | tr '\n' ' ')"
               exit 1
             fi
             rm -rf "$RUNNER_TEMP/src" && mkdir -p "$RUNNER_TEMP/src"
-            unzip -q "${ZIPS[0]}" -d "$RUNNER_TEMP/src"
+            unzip -q "$ZIP" -d "$RUNNER_TEMP/src"
             SETTINGS=$(find "$RUNNER_TEMP/src" -name settings.gradle.kts -print -quit)
             if [ -z "$SETTINGS" ]; then
-              echo "::error::settings.gradle.kts not found inside ${ZIPS[0]}"
+              echo "::error::settings.gradle.kts not found inside $ZIP"
               exit 1
             fi
             DIR=$(dirname "$SETTINGS")
